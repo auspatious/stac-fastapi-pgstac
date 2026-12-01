@@ -73,9 +73,23 @@ class ClientValidateMixIn:
                 detail=f"STAC Extensions failed validation: {err!s}",
             ) from err
 
-    def _validate_collection(self, request: Request, collection: stac_types.Collection):
-        self._validate_id(collection["id"], request.app.state.settings)
+    def _validate_collection(
+        self,
+        request: Request,
+        collection: stac_types.Collection,
+        expected_collection_id: str | None = None,
+    ):
+        body_collection_id = collection.get("id")
+        self._validate_id(body_collection_id, request.app.state.settings)
         self._validate_extensions(collection, request.app.state.settings)
+        if (
+            expected_collection_id is not None
+            and expected_collection_id != body_collection_id
+        ):
+            raise HTTPException(
+                status_code=400,
+                detail=f"Collection ID from path parameter ({expected_collection_id}) does not match Collection ID from Collection ({body_collection_id})",
+            )
 
     def _validate_item(
         self,
@@ -344,6 +358,8 @@ class TransactionsClient(AsyncBaseTransactionsClient, ClientValidateMixIn):
             raise Exception(
                 "Patch must be a list of PatchOperations or a PartialCollection."
             )
+
+        self._validate_collection(request, col, collection_id)
 
         async with request.app.state.get_connection(request, "w") as conn:
             await dbfunc(conn, "update_collection", col)
