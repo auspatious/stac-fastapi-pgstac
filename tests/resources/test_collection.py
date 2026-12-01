@@ -147,6 +147,23 @@ async def test_patch_collection_operations(app_client, load_test_collection: Col
     assert get_coll.description == "Patched description"
 
 
+async def test_patch_collection_invalid_id(app_client, load_test_collection: Collection):
+    """Test patching a collection rejects ID mismatches and invalid ID characters."""
+    collection_id = load_test_collection["id"]
+
+    resp = await app_client.patch(
+        f"/collections/{collection_id}",
+        json=[{"op": "replace", "path": "/id", "value": "other-collection"}],
+    )
+    assert resp.status_code == 400
+
+    resp = await app_client.patch(
+        f"/collections/{collection_id}",
+        json={"id": f"{collection_id}/bad"},
+    )
+    assert resp.status_code == 400
+
+
 async def test_nocollections(
     app_client,
 ):
