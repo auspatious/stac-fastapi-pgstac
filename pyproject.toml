@@ -63,6 +63,9 @@ catalogs = [
 metrics = [
     "stac-fastapi-api[metrics]",
 ]
+aws = [
+    "boto3>=1.28",
+]
 
 [dependency-groups]
 dev = [
@@ -78,6 +81,7 @@ dev = [
         "requests",
         "stac-fastapi-catalogs-extension>=1.1.0,<2.0",
         "stac-fastapi-api[metrics]",
+        "boto3>=1.28",
         "httpx",
         "psycopg[pool,binary]==3.2.*",
         "pre-commit",

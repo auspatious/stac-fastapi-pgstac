@@ -1,9 +1,13 @@
 """Database connection handling."""
 
+import asyncio
 import json
-from collections.abc import AsyncIterator, Callable, Generator
+import logging
+import ssl
+from collections.abc import AsyncIterator, Awaitable, Callable, Generator
 from contextlib import asynccontextmanager, contextmanager
-from typing import Literal
+from pathlib import Path
+from typing import Any, Literal
 
 import orjson
 from asyncpg import Connection, Pool, exceptions
@@ -17,6 +21,8 @@ from stac_fastapi.types.errors import (
 )
 
 from stac_fastapi.pgstac.config import PostgresSettings
+
+logger = logging.getLogger(__name__)
 
 
 async def con_init(conn):
@@ -38,16 +44,77 @@ async def con_init(conn):
 ConnectionGetter = Callable[[Request, Literal["r", "w"]], AsyncIterator[Connection]]
 
 
+def _build_rds_iam_ssl_context(cafile: str | None = None) -> ssl.SSLContext:
+    """Create a strict TLS context for AWS RDS IAM database authentication."""
+    if cafile is not None and not Path(cafile).is_file():
+        raise FileNotFoundError(
+            f"RDS CA bundle specified by PGSSLROOTCERT does not exist: {cafile}"
+        )
+
+    ssl_context = ssl.create_default_context(cafile=cafile)
+    ssl_context.check_hostname = True
+    ssl_context.verify_mode = ssl.CERT_REQUIRED
+    return ssl_context
+
+
+def _create_rds_iam_password_callback(
+    settings: PostgresSettings,
+) -> Callable[[], Awaitable[str]]:
+    """Create an asyncpg password callback that generates fresh RDS IAM auth tokens."""
+    try:
+        import boto3
+    except ImportError as exc:
+        raise ImportError(
+            "`boto3` must be installed to use AWS RDS IAM authentication "
+            "(`DB_AUTH_MODE=rds_iam`). Install it with: "
+            "pip install 'stac-fastapi-pgstac[aws]'."
+        ) from exc
+
+    session = boto3.session.Session(region_name=settings.aws_region)
+    region = session.region_name
+    if not region:
+        raise ValueError(
+            "AWS region must be configured (via AWS_REGION, AWS_DEFAULT_REGION, "
+            "aws_region setting, or AWS config) when using RDS IAM authentication."
+        )
+
+    rds_client = session.client("rds", region_name=region)
+    host = settings.pghost
+    port = settings.pgport
+    user = settings.pguser
+
+    async def get_iam_auth_token() -> str:
+        return await asyncio.to_thread(
+            rds_client.generate_db_auth_token,
+            DBHostname=host,
+            Port=port,
+            DBUsername=user,
+            Region=region,
+        )
+
+    return get_iam_auth_token
+
+
 async def _create_pool(settings: PostgresSettings) -> Pool:
     """Create a connection pool."""
+    pool_kwargs: dict[str, Any] = {
+        "min_size": settings.db_min_conn_size,
+        "max_size": settings.db_max_conn_size,
+        "max_queries": settings.db_max_queries,
+        "max_inactive_connection_lifetime": settings.db_max_inactive_conn_lifetime,
+        "init": con_init,
+        "server_settings": settings.server_settings.model_dump(),
+    }
+
+    if settings.db_auth_mode == "rds_iam":
+        if settings.pgpassword:
+            logger.warning("PGPASSWORD is set but ignored when DB_AUTH_MODE=rds_iam.")
+        pool_kwargs["password"] = _create_rds_iam_password_callback(settings)
+        pool_kwargs["ssl"] = _build_rds_iam_ssl_context(settings.pgsslrootcert)
+
     return await asyncpg.create_pool(
         settings.connection_string,
-        min_size=settings.db_min_conn_size,
-        max_size=settings.db_max_conn_size,
-        max_queries=settings.db_max_queries,
-        max_inactive_connection_lifetime=settings.db_max_inactive_conn_lifetime,
-        init=con_init,
-        server_settings=settings.server_settings.model_dump(),
+        **pool_kwargs,
     )
 
 

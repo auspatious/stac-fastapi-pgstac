@@ -36,16 +36,57 @@ To enable it, set `ENABLE_METRICS=TRUE/YES/1`. If enabled without the extra inst
 ### Database config
 
 - `PGUSER`: postgres username
-- `PGPASSWORD`: postgres password
+- `PGPASSWORD`: postgres password (required when `DB_AUTH_MODE=password`; ignored when `DB_AUTH_MODE=rds_iam`)
 - `PGHOST`: hostname for the connection
 - `PGPORT`: database port
 - `PGDATABASE`: database name
+- `DB_AUTH_MODE`: database authentication mode. Defaults to `"password"`. Set to `"rds_iam"` to authenticate using AWS RDS IAM authentication tokens.
+- `AWS_REGION`: AWS region used to sign RDS IAM authentication tokens when `DB_AUTH_MODE=rds_iam` (falls back to `AWS_DEFAULT_REGION` or AWS SDK config if unset).
+- `PGSSLROOTCERT`: optional path to a CA certificate bundle (for example, the AWS RDS `global-bundle.pem`) used for TLS certificate and hostname verification in `rds_iam` mode. Defaults to the system trust store if unset.
 - `DB_MIN_CONN_SIZE`: Number of connection the pool will be initialized with. Defaults to `1`
 - `DB_MAX_CONN_SIZE` Max number of connections in the pool. Defaults to `10`
 - `DB_MAX_QUERIES`: Number of queries after a connection is closed and replaced with a new connection. Defaults to `50000`
 - `DB_MAX_INACTIVE_CONN_LIFETIME`: Number of seconds after which inactive connections in the pool will be closed. Defaults to `300`
 - `SEARCH_PATH`: Postgres search path. Defaults to `"pgstac,public"`
 - `APPLICATION_NAME`: PgSTAC Application name. Defaults to `"pgstac"`
+
+#### AWS RDS IAM Authentication
+
+Instead of static database passwords, `stac-fastapi-pgstac` can authenticate to AWS RDS, Aurora PostgreSQL, or RDS Proxy using short-lived IAM authentication tokens.
+
+**Installation**
+
+Install the `aws` optional extra (which installs `boto3`; already included in the official Docker image):
+
+```shell
+pip install 'stac-fastapi-pgstac[aws]'
+```
+
+**AWS and PostgreSQL Prerequisites**
+
+1. Enable IAM database authentication on your RDS instance, Aurora cluster, or RDS Proxy.
+2. Create or update the PostgreSQL database user with the `rds_iam` role (and the appropriate PgSTAC privileges):
+   ```sql
+   CREATE USER stac_api;
+   GRANT rds_iam TO stac_api;
+   ```
+3. Grant the application's IAM role (e.g. EKS Pod Identity, IRSA, ECS task role, or EC2 instance profile) the `rds-db:connect` permission for that database resource ID and `PGUSER`.
+4. Set `PGHOST` to the RDS endpoint hostname used for both token signing and TLS certificate hostname verification.
+5. Mount or provide the AWS RDS CA bundle (e.g. `global-bundle.pem`) and point `PGSSLROOTCERT` to it if the RDS CA is not in the container's system trust store. Strict TLS verification (`CERT_REQUIRED` with hostname checking) is always enforced in `rds_iam` mode.
+
+**Example Configuration**
+
+```shell
+DB_AUTH_MODE=rds_iam
+AWS_REGION=ap-southeast-2
+PGHOST=my-db.cluster-abcdefghijkl.ap-southeast-2.rds.amazonaws.com
+PGPORT=5432
+PGDATABASE=pgstac
+PGUSER=stac_api
+PGSSLROOTCERT=/etc/ssl/certs/rds-global-bundle.pem
+```
+
+RDS IAM authentication tokens expire after 15 minutes for new connections. Because `stac-fastapi-pgstac` supplies an async token-generating callback to `asyncpg` for both the read pool and optional write pool, every newly opened or replacement physical connection automatically receives a fresh IAM token without restarting the service.
 
 ##### Deprecated
 
