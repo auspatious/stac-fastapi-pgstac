@@ -2,7 +2,7 @@
 
 import json
 from collections.abc import Sequence
-from typing import Annotated, Any, Self
+from typing import Annotated, Any, Literal, Self
 from urllib.parse import quote_plus as quote
 
 from pydantic import BaseModel, BeforeValidator, model_validator
@@ -50,23 +50,45 @@ class ServerSettings(BaseModel):
     model_config = SettingsConfigDict(extra="allow")
 
 
+def _normalize_optional_str(value: Any) -> Any:
+    """Normalize empty or whitespace-only strings to ``None``."""
+    if isinstance(value, str):
+        return value.strip() or None
+    return value
+
+
+def _normalize_auth_mode(value: Any) -> Any:
+    """Normalize authentication mode strings to lowercase."""
+    if isinstance(value, str):
+        return value.strip().lower()
+    return value
+
+
 class PostgresSettings(BaseSettings):
     """Postgres-specific API settings.
 
     Attributes:
         pguser: postgres username.
-        pgpassword: postgres password.
+        pgpassword: postgres password (required when ``db_auth_mode='password'``).
         pghost: hostname for the connection.
         pgport: database port.
         pgdatabase: database name.
-
+        db_auth_mode: database authentication mode (``'password'`` or ``'rds_iam'``).
+        aws_region: AWS region used to sign RDS IAM auth tokens.
+        pgsslrootcert: optional path to a CA certificate bundle for RDS TLS verification.
     """
 
     pguser: str
-    pgpassword: str
+    pgpassword: str | None = None
     pghost: str
     pgport: int
     pgdatabase: str
+
+    db_auth_mode: Annotated[
+        Literal["password", "rds_iam"], BeforeValidator(_normalize_auth_mode)
+    ] = "password"
+    aws_region: Annotated[str | None, BeforeValidator(_normalize_optional_str)] = None
+    pgsslrootcert: Annotated[str | None, BeforeValidator(_normalize_optional_str)] = None
 
     db_min_conn_size: int = 1
     db_max_conn_size: int = 10
@@ -77,10 +99,19 @@ class PostgresSettings(BaseSettings):
 
     model_config = {"env_file": ".env", "extra": "ignore"}
 
+    @model_validator(mode="after")
+    def validate_auth_settings(self) -> Self:
+        """Validate authentication settings for the configured mode."""
+        if self.db_auth_mode == "password" and self.pgpassword is None:
+            raise ValueError("PGPASSWORD is required when DB_AUTH_MODE is 'password'.")
+        return self
+
     @property
-    def connection_string(self):
-        """Create reader psql connection string."""
-        return f"postgresql://{self.pguser}:{quote(self.pgpassword)}@{self.pghost}:{self.pgport}/{self.pgdatabase}"
+    def connection_string(self) -> str:
+        """Create psql connection string."""
+        if self.db_auth_mode == "rds_iam" or self.pgpassword is None:
+            return f"postgresql://{quote(self.pguser)}@{self.pghost}:{self.pgport}/{self.pgdatabase}"
+        return f"postgresql://{quote(self.pguser)}:{quote(self.pgpassword)}@{self.pghost}:{self.pgport}/{self.pgdatabase}"
 
 
 def str_to_list(value: Any) -> Any:
