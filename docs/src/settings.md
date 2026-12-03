@@ -72,7 +72,7 @@ pip install 'stac-fastapi-pgstac[aws]'
    ```
 3. Grant the application's IAM role (e.g. EKS Pod Identity, IRSA, ECS task role, or EC2 instance profile) the `rds-db:connect` permission for that database resource ID and `PGUSER`.
 4. Set `PGHOST` to the RDS endpoint hostname used for both token signing and TLS certificate hostname verification.
-5. Mount or provide the AWS RDS CA bundle (e.g. `global-bundle.pem`) and point `PGSSLROOTCERT` to it if the RDS CA is not in the container's system trust store. Strict TLS verification (`CERT_REQUIRED` with hostname checking) is always enforced in `rds_iam` mode.
+5. Point `PGSSLROOTCERT` to the AWS RDS CA bundle if the RDS CA is not in the system trust store (the Docker image includes it at `/etc/ssl/certs/rds-global-bundle.pem`; otherwise download or mount `global-bundle.pem`). Strict TLS verification (`CERT_REQUIRED` with hostname checking) is always enforced in `rds_iam` mode.
 
 **Example Configuration**
 
