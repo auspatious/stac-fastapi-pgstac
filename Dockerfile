@@ -8,9 +8,19 @@ ENV PYTHONUNBUFFERED=1
 # Install build dependencies
 RUN apt-get update && \
     apt-get -y upgrade && \
-    apt-get install -y build-essential git && \
+    apt-get install -y --no-install-recommends build-essential ca-certificates git && \
     apt-get clean && \
     rm -rf /var/lib/apt/lists/*
+
+# Fetch and validate the AWS RDS global CA bundle for optional PGSSLROOTCERT use
+RUN python -c "import pathlib, ssl, urllib.request; \
+    url = 'https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem'; \
+    dest = pathlib.Path('/etc/ssl/certs/rds-global-bundle.pem'); \
+    resp = urllib.request.urlopen(url, context=ssl.create_default_context(), timeout=30); \
+    dest.write_bytes(resp.read()); \
+    resp.close(); \
+    ctx = ssl.create_default_context(cafile=str(dest)); \
+    assert ctx.cert_store_stats()['x509_ca'] > 0, 'Empty RDS CA bundle'"
 
 # Install uv
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /usr/local/bin/
@@ -48,8 +58,10 @@ RUN apt-get update && \
     rm -rf /var/lib/apt/lists/* && \
     python -m pip uninstall -y pip setuptools wheel
 
-# Copy virtual environment from builder
+# Copy virtual environment and AWS RDS CA bundle from builder
 COPY --from=builder /opt/venv /opt/venv
+COPY --from=builder --chown=root:root --chmod=0644 \
+    /etc/ssl/certs/rds-global-bundle.pem /etc/ssl/certs/rds-global-bundle.pem
 
 RUN groupadd -g 1000 user && \
     useradd -u 1000 -g user -s /bin/bash -m user
